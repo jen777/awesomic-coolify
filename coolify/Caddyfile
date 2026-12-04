@@ -1,0 +1,15 @@
+# Coolify edge for Awesomic: Coolify's proxy (Traefik) terminates HTTPS and forwards plain
+# HTTP here. The routing itself is the unchanged upstream Caddyfile.selfhost, imported below,
+# so upstream updates to it apply as they are. docker-compose.coolify.yml sets
+# APP_HOST=http://<APP_DOMAIN> (the http:// prefix keeps Caddy from fetching certificates).
+{
+	auto_https off
+	servers {
+		# Trust Coolify's proxy on the Docker network, so the worker sees the real client IP
+		# and X-Forwarded-Proto: https (needed for secure cookies and OAuth callbacks).
+		trusted_proxies static private_ranges
+		client_ip_headers X-Forwarded-For X-Real-IP
+	}
+}
+
+import /etc/caddy/Caddyfile.selfhost

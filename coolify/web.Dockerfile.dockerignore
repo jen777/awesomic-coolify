@@ -1,0 +1,11 @@
+# Context is the repository root; send only what coolify/web.Dockerfile reads.
+*
+!package.json
+!bun.lock
+!worker-engine/package.json
+!scripts/ui-dependency-graph.ts
+!ui/
+!Caddyfile.selfhost
+!coolify/Caddyfile
+ui/node_modules
+ui/dist

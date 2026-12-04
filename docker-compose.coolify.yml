@@ -1,0 +1,206 @@
+# Awesomic on Coolify (Docker Compose build pack). Guide: COOLIFY.md.
+#
+# Coolify's own proxy (Traefik) terminates HTTPS. Nothing here publishes a host port:
+#   https://<APP_DOMAIN>          -> Coolify proxy -> web (Caddy, plain HTTP :80) -> SPA / worker
+#   https://<slug>.<SITES_BASE_DOMAIN> -> same Caddy via the wildcard router in the labels below
+#
+# Set in Coolify -> Environment Variables:
+#   APP_DOMAIN          studio.example.com   (also set https://studio.example.com as the web service's Domain)
+#   SITES_BASE_DOMAIN   example-sites.com    (wildcard DNS *.example-sites.com -> this server)
+# Coolify generates SERVICE_PASSWORD_* once and keeps them; the worker generates its four
+# encryption keys once into the worker_secrets volume. Never change or delete either.
+# Never delete the volumes: they hold the database and every project file.
+
+services:
+  # Caddy with the built UI and docs baked in. Routes /api, /mcp, previews and published
+  # sites to the worker exactly like the upstream self-host stack (Caddyfile.selfhost).
+  web:
+    build:
+      context: .
+      dockerfile: coolify/web.Dockerfile
+    environment:
+      # Plain HTTP inside the Docker network; Coolify's proxy owns the certificates.
+      APP_HOST: http://${APP_DOMAIN}
+      SITES_BASE_DOMAIN: ${SITES_BASE_DOMAIN:-localhost}
+      STUDIO_DOCS_ROOT: /srv/studio-docs
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    labels:
+      # Published sites: <slug>.<SITES_BASE_DOMAIN>. Coolify's Domains field cannot hold a
+      # wildcard, so this router is declared here. The *.<domain> certificate needs a DNS
+      # challenge resolver on the Coolify proxy (COOLIFY.md, "Wildcard certificate").
+      - traefik.enable=true
+      - traefik.http.services.awesomic-sites.loadbalancer.server.port=80
+      - traefik.http.middlewares.awesomic-sites-https.redirectscheme.scheme=https
+      - 'traefik.http.routers.awesomic-sites-http.rule=HostRegexp(`^[a-z0-9-]+\.${SITES_BASE_DOMAIN:-localhost}$$`)'
+      - traefik.http.routers.awesomic-sites-http.entrypoints=http
+      - traefik.http.routers.awesomic-sites-http.middlewares=awesomic-sites-https
+      - traefik.http.routers.awesomic-sites-http.service=awesomic-sites
+      - 'traefik.http.routers.awesomic-sites.rule=HostRegexp(`^[a-z0-9-]+\.${SITES_BASE_DOMAIN:-localhost}$$`)'
+      - traefik.http.routers.awesomic-sites.entrypoints=https
+      - traefik.http.routers.awesomic-sites.service=awesomic-sites
+      - traefik.http.routers.awesomic-sites.tls=true
+      - traefik.http.routers.awesomic-sites.tls.certresolver=${SITES_CERT_RESOLVER:-letsencrypt}
+      - 'traefik.http.routers.awesomic-sites.tls.domains[0].main=*.${SITES_BASE_DOMAIN:-localhost}'
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    depends_on:
+      worker:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker-engine/Dockerfile
+      target: runtime
+    # Each chat runs as its own Linux user, so the worker is root in its container with only
+    # the eight capabilities switching users needs (same block as docker-compose.selfhost.yml).
+    # The VPS kernel must be 6.2+ with Landlock (COOLIFY.md, "Server requirements").
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP]
+    security_opt: ["no-new-privileges:true"]
+    # Generate-once encryption keys: created on first start in worker_secrets, reused forever.
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        dir=/var/lib/awesomic/secrets
+        mkdir -p $$dir && chmod 700 $$dir
+        for key in SOMIC_SECRET_ENC_KEY EXPORT_HANDOFF_SECRET FIGMA_PAT_ENC_KEY SOMIC_MEMORY_CAPABILITY_SECRET; do
+          [ -s $$dir/$$key ] || od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > $$dir/$$key
+          export $$key=$$(cat $$dir/$$key)
+        done
+        exec bun run src/main.ts
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      PUBLIC_APP_URL: https://${APP_DOMAIN}
+      SITES_BASE_DOMAIN: ${SITES_BASE_DOMAIN:-}
+      # Set = published-site links use <slug>.<SITES_BASE_DOMAIN>; empty = <app>/s/<slug>/.
+      SITE_ROOT_DOMAIN: ${SITES_BASE_DOMAIN:-}
+      DATABASE_URL: postgresql://worker:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/worker_engine
+      REDIS_URL: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
+      PPTX_SIDECAR_URL: http://pptx-sidecar:8000
+      LOG_DIR: /app/logs
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
+      # Chats that run at the same time on this machine.
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      SKIP_IMAGEGEN_PROBE: "1"
+      # This stack runs exactly one worker, so a personal Claude/ChatGPT plan may run on it.
+      PROVIDER_SUBSCRIPTION_HOST_SINGLE_WORKER_ATTESTED: "true"
+      REQUIRE_AUTH: "true"
+      STEP_TIMEOUT_MS: "1800000"
+      HEARTBEAT_INTERVAL_MS: "30000"
+      AGENT_AUTO_COMPACT_WINDOW_FRACTION: "0.9"
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      # Models. Optional: keys can also be added in the app (Settings -> Models).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      FAST_MODEL: ${FAST_MODEL:-claude-haiku-4-5-20251001}
+      IMAGE_GEN_MODEL: ${IMAGE_GEN_MODEL:-google/gemini-3.1-flash-image}
+      VIDEO_GEN_MODEL: ${VIDEO_GEN_MODEL:-google/veo-3.1-lite}
+      # Sign-up (docs/self-hosting.md, "Sign-up").
+      INTERNAL_ADMISSION_MODE: ${INTERNAL_ADMISSION_MODE:-invite-only}
+      SKIP_EMAIL_VERIFICATION: ${SKIP_EMAIL_VERIFICATION:-false}
+      MAILTRAP_API_KEY: ${MAILTRAP_API_KEY:-}
+      MAILTRAP_FROM_NAME: ${MAILTRAP_FROM_NAME:-}
+      # Optional integrations (docs/self-hosting.md, "Figma and GitHub").
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
+      GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
+      GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      FIGMA_OAUTH_CLIENT_ID: ${FIGMA_OAUTH_CLIENT_ID:-}
+      FIGMA_OAUTH_CLIENT_SECRET: ${FIGMA_OAUTH_CLIENT_SECRET:-}
+      FIGMA_OAUTH_REDIRECT_URI: ${FIGMA_OAUTH_REDIRECT_URI:-}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
+      COMPOSIO_WEBHOOK_SECRET: ${COMPOSIO_WEBHOOK_SECRET:-}
+      PUSH_NOTIFICATIONS_ENABLED: "false"
+      # Error reporting stays off unless you set your own Sentry DSN.
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: selfhost
+    volumes:
+      # A Linux-native named volume: chat confinement needs real numeric owners and Landlock.
+      - worker_artifacts:/app/worker-engine/artifacts
+      - worker_secrets:/var/lib/awesomic
+      - worker_logs:/app/logs
+    # Running chats get up to ten minutes to finish when the worker stops or redeploys.
+    stop_grace_period: 670s
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # PDF/PPTX export. No auth and no published port: only the worker reaches it.
+  pptx-sidecar:
+    build:
+      context: ./sidecars/pptx
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    environment:
+      REDIS_PASSWORD: ${SERVICE_PASSWORD_REDIS}
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --save 60 1 --maxmemory-policy noeviction
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  postgres:
+    # pgvector/pgvector:pg16 = postgres:16 + pgvector (template embeddings need it).
+    image: pgvector/pgvector:pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+    environment:
+      POSTGRES_DB: worker_engine
+      POSTGRES_USER: worker
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+    shm_size: 256m
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U worker -d worker_engine"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redis:
+  worker_artifacts:
+  worker_secrets:
+  worker_logs:
+  caddy_data:
+  caddy_config:
