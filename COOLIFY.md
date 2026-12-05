@@ -97,6 +97,10 @@ Then open `https://studio.example.com/install#signin=<code>`.
 
 ## Troubleshooting
 
+- **Every `/api` call answers `404` with `x-oss-edition: not-installed`** (the install link says
+  "We couldn't reach your Studio"): the worker treats the app host as a published-site host.
+  Delete any `SITES_BASE_DOMAIN` / `SITE_ROOT_DOMAIN` variable in Coolify and redeploy the
+  latest commit (the compose file pins `SITES_BASE_DOMAIN=localhost` for the worker).
 - **Login loops or cookie problems:** `PUBLIC_APP_URL` must equal the web Domain, with
   `https://`.
 - **`host chat isolation failed`:** the kernel is too old. See step 1.

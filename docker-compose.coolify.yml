@@ -64,6 +64,10 @@ services:
       # The address set as the web service's Domain in Coolify, e.g. https://studio.example.com.
       # Published sites are served at <PUBLIC_APP_URL>/s/<slug>/ (no wildcard domain needed).
       PUBLIC_APP_URL: ${PUBLIC_APP_URL}
+      # Pinned to the upstream default on purpose: the worker answers every host under
+      # SITES_BASE_DOMAIN as a published site (404 for the app itself), so a leftover value
+      # such as the app's parent domain would break the whole Studio.
+      SITES_BASE_DOMAIN: localhost
       DATABASE_URL: postgresql://worker:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/worker_engine
       REDIS_URL: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
       PPTX_SIDECAR_URL: http://pptx-sidecar:8000
