@@ -1,7 +1,9 @@
-# Coolify edge for Awesomic: Coolify's proxy (Traefik) terminates HTTPS and forwards plain
-# HTTP here. The routing itself is the unchanged upstream Caddyfile.selfhost, imported below,
-# so upstream updates to it apply as they are. docker-compose.coolify.yml sets
-# APP_HOST=http://<APP_DOMAIN> (the http:// prefix keeps Caddy from fetching certificates).
+# Coolify edge for Awesomic. Coolify's proxy (Traefik) owns the domain and HTTPS and forwards
+# plain HTTP here; this server answers on any host, so the domain is set only in Coolify's UI.
+#
+# The upstream Caddyfile.selfhost is imported unchanged for its snippets (SPA, API, docs,
+# worker proxy). Its own two site blocks are parked on unused names by the APP_HOST and
+# SITES_BASE_DOMAIN values in docker-compose.coolify.yml.
 {
 	auto_https off
 	servers {
@@ -13,3 +15,17 @@
 }
 
 import /etc/caddy/Caddyfile.selfhost
+
+:80 {
+	# Published sites without a wildcard domain: the worker serves them at /s/<slug>/ on the
+	# app host (worker-engine/src/api/lib/site-path-links.ts).
+	@site_path path /s/*
+	handle @site_path {
+		encode gzip
+		import worker_proxy
+	}
+
+	import docs_raw_alias_deny
+	import docs_namespace
+	import spa
+}

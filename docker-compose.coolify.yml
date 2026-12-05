@@ -1,48 +1,27 @@
 # Awesomic on Coolify (Docker Compose build pack). Guide: COOLIFY.md.
 #
-# Coolify's own proxy (Traefik) terminates HTTPS. Nothing here publishes a host port:
-#   https://<APP_DOMAIN>          -> Coolify proxy -> web (Caddy, plain HTTP :80) -> SPA / worker
-#   https://<slug>.<SITES_BASE_DOMAIN> -> same Caddy via the wildcard router in the labels below
+#   https://studio.example.com -> Coolify proxy (Traefik, HTTPS) -> web (Caddy :80) -> SPA / worker
 #
-# Set in Coolify -> Environment Variables:
-#   APP_DOMAIN          studio.example.com   (also set https://studio.example.com as the web service's Domain)
-#   SITES_BASE_DOMAIN   example-sites.com    (wildcard DNS *.example-sites.com -> this server)
-# Coolify generates SERVICE_PASSWORD_* once and keeps them; the worker generates its four
-# encryption keys once into the worker_secrets volume. Never change or delete either.
-# Never delete the volumes: they hold the database and every project file.
+# In Coolify: set the web service's Domain (https://studio.example.com:80) and the
+# PUBLIC_APP_URL variable to the same address. Nothing here publishes a host port.
+# Coolify generates SERVICE_PASSWORD_* once; the worker generates its four encryption keys once
+# into the worker_secrets volume. Never change or delete either, nor the data volumes.
 
 services:
-  # Caddy with the built UI and docs baked in. Routes /api, /mcp, previews and published
-  # sites to the worker exactly like the upstream self-host stack (Caddyfile.selfhost).
+  # Caddy with the built UI and docs baked in. Routes /api, /mcp, previews and /s/<slug>/
+  # published sites to the worker (coolify/Caddyfile).
   web:
     build:
       context: .
       dockerfile: coolify/web.Dockerfile
     environment:
-      # Plain HTTP inside the Docker network; Coolify's proxy owns the certificates.
-      APP_HOST: http://${APP_DOMAIN}
-      SITES_BASE_DOMAIN: ${SITES_BASE_DOMAIN:-localhost}
+      # Park Caddyfile.selfhost's own site blocks on unused names; coolify/Caddyfile serves :80.
+      APP_HOST: http://upstream-app.invalid
+      SITES_BASE_DOMAIN: upstream-sites.invalid
       STUDIO_DOCS_ROOT: /srv/studio-docs
     volumes:
       - caddy_data:/data
       - caddy_config:/config
-    labels:
-      # Published sites: <slug>.<SITES_BASE_DOMAIN>. Coolify's Domains field cannot hold a
-      # wildcard, so this router is declared here. The *.<domain> certificate needs a DNS
-      # challenge resolver on the Coolify proxy (COOLIFY.md, "Wildcard certificate").
-      - traefik.enable=true
-      - traefik.http.services.awesomic-sites.loadbalancer.server.port=80
-      - traefik.http.middlewares.awesomic-sites-https.redirectscheme.scheme=https
-      - 'traefik.http.routers.awesomic-sites-http.rule=HostRegexp(`^[a-z0-9-]+\.${SITES_BASE_DOMAIN:-localhost}$$`)'
-      - traefik.http.routers.awesomic-sites-http.entrypoints=http
-      - traefik.http.routers.awesomic-sites-http.middlewares=awesomic-sites-https
-      - traefik.http.routers.awesomic-sites-http.service=awesomic-sites
-      - 'traefik.http.routers.awesomic-sites.rule=HostRegexp(`^[a-z0-9-]+\.${SITES_BASE_DOMAIN:-localhost}$$`)'
-      - traefik.http.routers.awesomic-sites.entrypoints=https
-      - traefik.http.routers.awesomic-sites.service=awesomic-sites
-      - traefik.http.routers.awesomic-sites.tls=true
-      - traefik.http.routers.awesomic-sites.tls.certresolver=${SITES_CERT_RESOLVER:-letsencrypt}
-      - 'traefik.http.routers.awesomic-sites.tls.domains[0].main=*.${SITES_BASE_DOMAIN:-localhost}'
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
       interval: 30s
@@ -82,10 +61,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
-      PUBLIC_APP_URL: https://${APP_DOMAIN}
-      SITES_BASE_DOMAIN: ${SITES_BASE_DOMAIN:-}
-      # Set = published-site links use <slug>.<SITES_BASE_DOMAIN>; empty = <app>/s/<slug>/.
-      SITE_ROOT_DOMAIN: ${SITES_BASE_DOMAIN:-}
+      # The address set as the web service's Domain in Coolify, e.g. https://studio.example.com.
+      # Published sites are served at <PUBLIC_APP_URL>/s/<slug>/ (no wildcard domain needed).
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL}
       DATABASE_URL: postgresql://worker:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/worker_engine
       REDIS_URL: redis://:${SERVICE_PASSWORD_REDIS}@redis:6379
       PPTX_SIDECAR_URL: http://pptx-sidecar:8000
